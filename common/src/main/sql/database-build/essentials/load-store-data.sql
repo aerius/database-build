@@ -1,7 +1,7 @@
 /*
  * execute_with_foreign_keys_after
  * -------------------------------
- * Function to run one statement that fills the supplied table, with the table's foreign keys dropped before the statement and added back after it, with their comments.
+ * Function to run one statement that fills a table, with the table's foreign keys dropped before the statement and added back after it, with their comments.
  * A foreign key is otherwise checked row by row; adding it back checks all rows in one pass, so bad data still fails the statement.
  * Adding a key back checks every row in the table, not only the new ones, so this is meant for a fresh build.
  * Some foreign keys are left in place:
@@ -9,18 +9,27 @@
  * - NOT VALID keys, as adding one back would not check the new rows.
  * - Keys a partition has from its partitioned table, as only the partitioned table can drop those.
  *
- * @param tablename The table the statement fills.
  * @param statement The statement to run, for example an INSERT ... SELECT or a COPY.
+ * @param tablename Optional, the table the statement fills. When left out, it is the table that EXPLAIN shows the statement writes to. A COPY cannot be explained, so it needs this parameter.
  */
-CREATE OR REPLACE FUNCTION system.execute_with_foreign_keys_after(tablename regclass, statement text)
+CREATE OR REPLACE FUNCTION system.execute_with_foreign_keys_after(statement text, tablename regclass = NULL)
 	RETURNS void AS
 $BODY$
 DECLARE
 	sql text;
+	v_plan json;
 	v_foreign_key record;
 	v_restore_statements text[] = '{}';
 	v_restore_statement text;
 BEGIN
+	IF tablename IS NULL THEN
+		EXECUTE 'EXPLAIN (FORMAT JSON, VERBOSE) ' || statement INTO v_plan;
+		IF v_plan->0->'Plan'->>'Relation Name' IS NULL THEN
+			RAISE EXCEPTION 'Statement does not write to a table: %', statement;
+		END IF;
+		tablename := format('%I.%I', v_plan->0->'Plan'->>'Schema', v_plan->0->'Plan'->>'Relation Name');
+	END IF;
+
 	FOR v_foreign_key IN
 		SELECT
 			conname,
@@ -114,7 +123,7 @@ BEGIN
 
 	RAISE NOTICE '% Starting @ %', sql, timeofday();
 	IF v_table_is_empty THEN
-		PERFORM system.execute_with_foreign_keys_after(tablename, sql);
+		PERFORM system.execute_with_foreign_keys_after(sql, tablename);
 	ELSE
 		EXECUTE sql;
 	END IF;
