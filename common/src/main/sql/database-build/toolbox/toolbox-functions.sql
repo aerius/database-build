@@ -1,7 +1,7 @@
 /*
- * ae_checksum_included_objects
- * ----------------------------
- * Helper function for ae_checksum_all, returning all database objects that should be included in the checksums.
+ * checksum_included_objects
+ * -------------------------
+ * Helper function for checksum_all, returning all database objects that should be included in the checksums.
  *
  * System catalog objects and objects of extensions like PostGIS are automatically filtered out.
  * This is determined using pg_depend: an object is included when it depends on a non-system non-temporary schema
@@ -10,7 +10,7 @@
  *
  * @return The class ID (as regclass) and object ID (as oid) of each included object.
  */
-CREATE OR REPLACE FUNCTION ae_checksum_included_objects()
+CREATE OR REPLACE FUNCTION checksum_included_objects()
 	RETURNS TABLE(classid regclass, objid oid) AS
 $BODY$
 	WITH target_schemas AS (
@@ -67,15 +67,15 @@ LANGUAGE sql STABLE;
 
 
 /*
- * ae_checksum_hash
- * ----------------
- * Helper function for ae_checksum_all, returning a numeric hash of the given text.
+ * checksum_hash
+ * -------------
+ * Helper function for checksum_all, returning a numeric hash of the given text.
  * Having this in a separate function makes it easy to change the hash algorithm in a single place.
  *
  * @param v_value The text to hash.
  * @return The hash, or NULL if the given text is NULL.
  */
-CREATE OR REPLACE FUNCTION ae_checksum_hash(v_value text)
+CREATE OR REPLACE FUNCTION checksum_hash(v_value text)
 	RETURNS integer AS
 $BODY$
 	SELECT hashtext(v_value);
@@ -84,8 +84,8 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;
 
 
 /*
- * ae_checksum_all
- * ---------------
+ * checksum_all
+ * ------------
  * Function to generate checksums for all important database objects.
  * In the case of tables, a separate checksum is made for the structure and the data.
  * For the data checksums some tables can be skipped, for example when the content is dynamic and it does not make sense to check/compare checksums.
@@ -93,9 +93,9 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;
  * The (sorted) result of the function can be saved to compare it with another database.
  * For example after patching a production database, to check if it matches the last build.
  *
- * System catalog objects and objects of extensions like PostGIS are automatically filtered out, see ae_checksum_included_objects.
+ * System catalog objects and objects of extensions like PostGIS are automatically filtered out, see checksum_included_objects.
  *
- * The checksums are generated using ae_checksum_hash.
+ * The checksums are generated using checksum_hash.
  * For table data the hashes of the individual rows are summed, so the checksum does not depend on the row order.
  * 
  * Note: running the checksum method might result in different results when using a different client (difference in timezone, datestyle, etc).
@@ -103,7 +103,7 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;
  * @param v_excluded_data_tables List of tables for which no data checksum should be generated.
  * @return Per object type a name or description of the object, and the checksum of the definition/data of that object
  */
-CREATE OR REPLACE FUNCTION ae_checksum_all(v_excluded_data_tables regclass[] = NULL)
+CREATE OR REPLACE FUNCTION checksum_all(v_excluded_data_tables regclass[] = NULL)
 	RETURNS TABLE(objecttype text, description text, checksum bigint) AS
 $BODY$
 DECLARE
@@ -114,20 +114,20 @@ BEGIN
 	FOR data_table IN
 		SELECT pg_class.oid::regclass
 			FROM pg_class
-				INNER JOIN ae_checksum_included_objects() AS included_objects ON (included_objects.classid = 'pg_class'::regclass AND included_objects.objid = pg_class.oid)
+				INNER JOIN checksum_included_objects() AS included_objects ON (included_objects.classid = 'pg_class'::regclass AND included_objects.objid = pg_class.oid)
 			WHERE
 				pg_class.relkind = 'r'
 				AND NOT pg_class.oid::regclass = ANY(COALESCE(v_excluded_data_tables, ARRAY[]::regclass[]))
 			ORDER BY pg_class.oid::regclass::text
 	LOOP
-		RETURN QUERY EXECUTE $$ SELECT 'table data'::text, $1::text, COALESCE(SUM(ae_checksum_hash((tbl.*)::text)), 0)::bigint AS checksum FROM $$ || data_table || $$ AS tbl $$ USING data_table;
+		RETURN QUERY EXECUTE $$ SELECT 'table data'::text, $1::text, COALESCE(SUM(checksum_hash((tbl.*)::text)), 0)::bigint AS checksum FROM $$ || data_table || $$ AS tbl $$ USING data_table;
 	END LOOP;
 
 	-- Generate checksums for the entire database structure.
 	-- Do not ignore the excluded data tables for this part, as we still want to check their structure.
 	RETURN QUERY
 	WITH included_objects AS (
-		SELECT helper.classid, helper.objid FROM ae_checksum_included_objects() AS helper
+		SELECT helper.classid, helper.objid FROM checksum_included_objects() AS helper
 	), table_structures AS (
 		SELECT
 			'table structure' AS objtype,
@@ -316,7 +316,7 @@ BEGIN
 	SELECT
 		objtype::text AS objecttype,
 		COALESCE(objdescription, objdefinition)::text AS objdescription,
-		ae_checksum_hash(objdefinition)::bigint AS checksum
+		checksum_hash(objdefinition)::bigint AS checksum
 
 		FROM (
 			SELECT
